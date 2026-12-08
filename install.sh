@@ -344,6 +344,49 @@ set_ini_key() {
 }
 
 
+# Disable a whole INI section by commenting out its header and
+# every active line in it. Idempotent: once the header is
+# commented, the section is no longer found and nothing changes.
+
+disable_ini_section() {
+
+    local file="$1"
+    local section="$2"
+    local temp_file
+
+    [[ -f "$file" ]] || return 0
+
+    if ! temp_file="$(mktemp)"; then
+        warn "Could not create a temporary file for $file."
+        return 1
+    fi
+
+    if ! awk -v section="$section" '
+        /^[ \t]*\[/ {
+            name = $0
+            sub(/^[ \t]*\[[ \t]*/, "", name)
+            sub(/[ \t]*\].*$/, "", name)
+            in_section = (tolower(name) == tolower(section))
+        }
+        in_section && $0 !~ /^[ \t]*([#;]|$)/ { print "#" $0; next }
+        { print }
+    ' "$file" > "$temp_file"; then
+        rm -f "$temp_file"
+        warn "Could not disable [$section] in $file."
+        return 1
+    fi
+
+    if ! cat "$temp_file" > "$file"; then
+        rm -f "$temp_file"
+        warn "Could not write $file."
+        return 1
+    fi
+
+    rm -f "$temp_file"
+    return 0
+}
+
+
 # ----------------------------------------------------------
 # SSH PORTS
 #
@@ -1514,6 +1557,24 @@ set_ini_key "$XRDP_INI" "Globals" "port" "$RDP_PORT" || true
 
 set_ini_key "$XRDP_INI" "Globals" "max_bpp" "24" || true
 
+# xserverbpp closes the gap max_bpp leaves open: it fixes the
+# bpp that xrdp passes to sesman for the session, whatever the
+# client negotiated. Session lookup then sees the same <User,24>
+# for every client, so a 16 bpp Remmina profile reconnects into
+# the existing desktop too. xorgxrdp converts the colour depth
+# per client.
+
+set_ini_key "$XRDP_INI" "Xorg" "xserverbpp" "24" || true
+
+# One session type only. Every login goes straight to the Xorg
+# backend, and the Xvnc/X11rdp entries are removed from the login
+# dialog: picking one of them would start a second, separate
+# session for the same user.
+
+set_ini_key "$XRDP_INI" "Globals" "autorun" "Xorg" || true
+disable_ini_section "$XRDP_INI" "Xvnc" || true
+disable_ini_section "$XRDP_INI" "X11rdp" || true
+
 
 # ----------------------------------------------------------
 # PERSISTENT SESSIONS
@@ -1531,10 +1592,9 @@ set_ini_key "$XRDP_INI" "Globals" "max_bpp" "24" || true
 # are raised to 60, so the 0 is not "never expire" on its own -
 # it only matters once KillDisconnected is turned on.
 #
-# Note: together with max_bpp above, every client that asks for
-# 24 bpp or more shares one session. A client configured for a
-# lower colour depth still opens a second one - see the comment
-# on max_bpp.
+# Note: together with xserverbpp=24 and autorun=Xorg above, every
+# client, whatever its colour depth, window size or address,
+# lands in the one existing Xorg session of that user.
 # ----------------------------------------------------------
 
 echo
